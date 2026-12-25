@@ -232,6 +232,13 @@ struct AdapterTests {
                 #expect(frame.size.height >= viewport.height)
                 #expect((preview.size.width > preview.size.height) == (frame.size.width > frame.size.height))
                 if platform == .android {
+                    // 连续取全尺寸原图时，预览和触控会话都应保留。
+                    for _ in 0..<4 {
+                        let captured = await hub.execute(HubCommand(action: .screenshot, target: platform, deviceID: id))
+                        let data = try #require(captured.first?.png)
+                        #expect(try Frame.decode(data, original: true).size == frame.size)
+                        #expect(slot.source == .mjpeg && slot.session == session)
+                    }
                     // 只释放测试自己创建的会话，模拟预览和触控同时掉线。恢复过程中不点击业务页面。
                     await slot.appium.close(session)
                     let reconnectBy = ContinuousClock.now + .seconds(60)
@@ -307,7 +314,8 @@ struct AdapterTests {
               "devices -l") print 'emulator-5554 device model:Pixel_9' ;;
               "list targets") print '127.0.0.1:10001' ;;
               "simctl list devices available -j") print -r -- '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-1":[{"name":"Phone","state":"Shutdown","udid":"ios-1"}]}}' ;;
-              *"exec-out screencap"*) printf 'android' ;;
+              "-s android-1 emu screenrecord screenshot "*) printf 'android' > "$6/Screenshot_1.png" ;;
+              *"exec-out screencap"*) printf 'fallback' ;;
               *"simctl io"*) printf 'ios' > "$7" ;;
               *"file recv"*) printf 'harmony' > "$6" ;;
               *"uitest screenCap"*) print -r -- 'ScreenCap saved' ;;
@@ -336,7 +344,14 @@ struct AdapterTests {
             let bytes = try await tools.screenshot(device)
             #expect(String(decoding: bytes, as: UTF8.self) == platform.rawValue)
         }
+        // 旧版模拟器不生成文件时仍能取图，且只能从指定序列号读取。
+        let legacy = Device(platform: .android, id: "legacy", name: "test")
+        let fallback = try await tools.screenshot(legacy)
+        #expect(String(decoding: fallback, as: UTF8.self) == "fallback")
         let calls = try String(contentsOf: log, encoding: .utf8)
+        #expect(calls.contains("-s android-1 emu screenrecord screenshot "))
+        #expect(!calls.contains("-s android-1 exec-out"))
+        #expect(calls.contains("-s legacy exec-out screencap -p"))
         #expect(calls.contains("simctl bootstatus ios-1 -b"))
         #expect(calls.contains("-s android-1 shell am start -W -a android.intent.action.VIEW -d '\(route)'"))
         #expect(calls.contains("simctl openurl ios-1 \(route)"))

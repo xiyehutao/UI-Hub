@@ -28,7 +28,7 @@
 
 | 平台 | 安装与页面入口 | 输入与控件 | 连续预览与取证 |
 | --- | --- | --- | --- |
-| Android | [ADB](https://developer.android.com/tools/adb) 选择序列号，安装 APK，通过 [am start](https://developer.android.com/training/app-links/create-deeplinks) 打开已注册的链接 | UiAutomator2 按资源 ID、无障碍标识或文本查找，执行点击和滑动 | [UiAutomator2](https://appium.github.io/appium-uiautomator2-driver/v8/reference/capabilities/) 设置 `appium:mjpegServerPort` 转发预览。取证用 `adb exec-out screencap -p` |
+| Android | [ADB](https://developer.android.com/tools/adb) 选择序列号，安装 APK，通过 [am start](https://developer.android.com/training/app-links/create-deeplinks) 打开已注册的链接 | UiAutomator2 按资源 ID、无障碍标识或文本查找，执行点击和滑动 | [UiAutomator2](https://appium.github.io/appium-uiautomator2-driver/v8/reference/capabilities/) 设置 `appium:mjpegServerPort` 转发预览。原图由模拟器控制台写到 Mac，旧版可回退到设备截图。 |
 | iOS | [simctl](https://developer.apple.com/documentation/xcode/interacting-with-devices-using-the-command-line) 指定 UDID 启动、安装模拟器应用和执行 `openurl`。首次打开自定义链接可能出现确认弹窗 | [WebDriverAgent](https://github.com/appium/WebDriverAgent) 通过 XCTest 操作界面，优先使用 accessibilityIdentifier | [WDA 的 MJPEG 流](https://appium.github.io/appium-xcuitest-driver/v13/guides/mjpeg/)用于预览。取证用 [simctl io screenshot](https://developer.apple.com/library/archive/documentation/IDEs/Conceptual/iOS_Simulator_Guide/InteractingwiththeiOSSimulator/InteractingwiththeiOSSimulator.html) |
 | HarmonyOS | [HDC](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/hdc/) 选择连接标识并安装 HAP，调用 [aa start](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/aa-tool/) 启动 Ability，按应用配置传入 URI | [UITest](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/uitest-guidelines/) 的 `dumpLayout` 读控件树，`uiInput` 点击、滑动或输入 | [Emulator 26.0.1 起](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-emulator-video/)，在 macOS 上用 `-streamOutput` 从同用户共享内存读取 RGBA 帧。取证用 `uitest screenCap` |
 
@@ -63,7 +63,9 @@
 | 输入文字、打开链接 | 输入到当前焦点，链接交给目标设备的系统分派。驱动成功返回后，客户端可以截取新图确认页面状态。 |
 | 截图 | 单独请求原图，避免设备窗口大小、预览压缩和桌面遮挡影响结果。 |
 
-桌面窗口和 MCP 使用同一个 `Hub.execute`。Android 连接 UiAutomator2 时暂停 ADB 原图轮询。取 PNG 原图时保留预览的最后一帧，等传输完成再恢复 MJPEG。预览或触控会话中断后，Hub 先关闭旧会话再尝试重连。查询窗口尺寸失败时，设备还没收到手势，可以按原图尺寸改用 ADB。已经提交的动作不会自动重放。
+桌面窗口和 MCP 使用同一个 `Hub.execute`。Android 模拟器通过控制台命令 `screenrecord screenshot` 把 PNG 原图写入 Mac 上的私有临时目录，Hub 读完即删除。取图期间 MJPEG 预览保持连接。旧版模拟器不支持该命令时，Hub 改用 `adb exec-out screencap -p`。
+
+Android 预览或触控会话中断后，Hub 先关闭旧会话再尝试重连。查询窗口尺寸失败时，设备还没收到手势，可以按原图尺寸改用 ADB。已经提交的动作不会自动重放。
 
 ### 各模拟器的内存统计
 

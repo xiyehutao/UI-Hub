@@ -96,7 +96,7 @@ final class DeviceSlot: Identifiable {
                 device?.needsBoot = false
                 source = .connecting
             }
-            // iOS 构建 WDA 时先显示 simctl 截图。Android 建连与原图传输共用 ADB，建连期间暂停原图轮询。
+            // iOS 构建 WDA 时先显示 simctl 截图。Android 等建连失败后才轮询截图，避免旧版模拟器占用 ADB。
             if id != .android { resumePreview() }
             guard id != .harmony else { return }
             await attach(target, token: token)
@@ -235,14 +235,6 @@ final class DeviceSlot: Identifiable {
         case .devices: return nil
         case .screenshot:
             if demo != nil, let frame { return try await DemoEncoder.shared.encode(frame) }
-            // 原图和 MJPEG 复用模拟器的 ADB 传输。暂停取帧，保留最后一帧和触控会话，避免大图挤断连接。
-            if id == .android, let session {
-                preview?.cancel()
-                await preview?.value
-                guard token == revision else { throw HubError("设备已切换") }
-                defer { if token == revision, self.session == session { resumePreview() } }
-                return try await tools.screenshot(target)
-            }
             return try await tools.screenshot(target)
         case .openPage:
             let link = try command.validLink()

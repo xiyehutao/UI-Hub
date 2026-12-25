@@ -287,7 +287,7 @@ export ANDROID_ID="emulator-5554"
 export IOS_UDID="替换成已启动的 iPhone UDID"
 export HARMONY_ID="127.0.0.1:10001"
 OUT="$(mktemp -d -t uihub)"
-adb -s "$ANDROID_ID" exec-out screencap -p > "$OUT/android.png"
+adb -s "$ANDROID_ID" emu screenrecord screenshot "$OUT"
 xcrun simctl io "$IOS_UDID" screenshot --display=primary --type=png "$OUT/ios.png"
 REMOTE="/data/local/tmp/uihub-$$.png"
 hdc -t "$HARMONY_ID" shell uitest screenCap -p "$REMOTE"
@@ -296,7 +296,7 @@ file "$OUT"/*.png
 open "$OUT"
 ```
 
-确认三个文件都能打开，内容分别对应当前三台设备。需要验证安装时，只针对测试实例执行下面的命令。建议使用空白测试实例，避免覆盖常用应用。
+确认三个文件都能打开，内容分别对应当前三台设备。Android 模拟器自动给截图加时间戳。如果旧版模拟器没有生成文件，可以用 `adb -s "$ANDROID_ID" exec-out screencap -p > "$OUT/android.png"`。需要验证安装时，只针对测试实例执行下面的命令。建议使用空白测试实例，避免覆盖常用应用。
 
 ```zsh
 adb -s "$ANDROID_ID" install "/实际路径/demo.apk"

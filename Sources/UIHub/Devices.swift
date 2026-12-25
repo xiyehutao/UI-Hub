@@ -246,11 +246,24 @@ struct DeviceTools {
 
     /// 取证始终读设备 PNG，避免混入桌面缩放、边框或有损预览。
     func screenshot(_ device: Device, preview: Bool = false) async throws -> Data {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("uihub-\(UUID().uuidString).png")
-        defer { try? FileManager.default.removeItem(at: file) }
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("uihub-\(UUID().uuidString)")
+        try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("screen.png")
         switch device.platform {
         case .android:
-            return try await run(.android, ["-s", device.id, "exec-out", "screencap", "-p"])
+            // 模拟器控制台直接在 Mac 上生成 PNG，避免多兆原图和 UiAutomator2 共用 ADB 数据通道。
+            // 控制台按秒命名，预览和手动截图各用独立目录，保证同一秒内也不会读到另一张图。
+            let target = ["-s", device.id]
+            let command = target + ["emu", "screenrecord", "screenshot", folder.path]
+            if (try? await run(.android, command)) != nil,
+                let image = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                    .first(where: { $0.pathExtension == "png" }) {
+                return try Data(contentsOf: image)
+            }
+            // 旧版控制台可能返回帮助信息且退出码为零，没生成文件时再走设备截图。
+            return try await run(.android, target + ["exec-out", "screencap", "-p"])
         case .ios:
             // iPhone Duo 的默认显示器可能处于黑屏状态，primary 对应 WDA 正在操作的屏幕。
             _ = try await run(
