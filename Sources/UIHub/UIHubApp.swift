@@ -1,6 +1,17 @@
 import SwiftUI
 
+/// MCP 客户端只启动标准输入输出服务，复用已打开的桌面窗口和设备会话。
 @main
+enum UIHubEntry {
+    @MainActor static func main() {
+        if CommandLine.arguments.dropFirst().first == "--mcp" {
+            MCPServer.run()
+        } else {
+            UIHubApp.main()
+        }
+    }
+}
+
 struct UIHubApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var hub = Hub()
@@ -30,7 +41,7 @@ struct UIHubApp: App {
     }
 }
 
-/// 退出时主动归还会话。Appium 由开发者管理，不能随应用一起结束它的服务进程。
+/// 退出前先归还会话，再关闭本次启动的 Appium。开发者自己启动的服务继续运行。
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var hub: Hub?
@@ -48,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct Workspace: View {
     @Bindable var hub: Hub
     @State private var choosing = false
+    @State private var showMCP = false
     @State private var overlay = false
     @State private var zoom = 1.0
     @State private var offset = CGSize.zero
@@ -74,13 +86,13 @@ struct Workspace: View {
             Divider()
             HStack(spacing: 8) {
                 Image(systemName: hub.comparing ? "viewfinder" : "cursorarrow.click")
-                Text(hub.comparing ? "拖动平移 · 双击复位" : "点击或拖动屏幕操作单台设备")
+                Text(hub.comparing ? "拖动平移 · 双击复位" : "点击 · 滑动 · 长按后拖拽")
                 if hub.demo {
                     Text("·").foregroundStyle(.tertiary)
                     Text("本地演示，不连接真实设备")
                 }
                 Spacer()
-                MemoryPanel { hub.bufferBytes }
+                MemoryPanel(hub: hub)
             }.font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 21).frame(height: 34)
         }
         .background(Color(nsColor: .controlBackgroundColor))
@@ -111,6 +123,11 @@ struct Workspace: View {
                         .padding(.horizontal, 7).padding(.vertical, 3).background(.orange.opacity(0.12), in: Capsule())
                 }
             }
+            Button { showMCP.toggle() } label: {
+                Label("MCP", systemImage: "point.3.connected.trianglepath.dotted")
+                    .foregroundStyle(hub.mcp.enabled ? Color.indigo : Color.primary)
+            }.buttonStyle(ActionStyle()).help("管理本机 MCP 连接")
+                .popover(isPresented: $showMCP) { MCPPanel(hub: hub) }
             Spacer()
             Button {
                 choosing = true
@@ -244,7 +261,7 @@ private struct DevicePicker: View {
                 if hub.scanning { ProgressView().controlSize(.small) }
                 Button("刷新列表", systemImage: "arrow.clockwise") { Task { await refresh() } }.disabled(hub.scanning)
             }
-            Text("先在本机启动模拟器。Android 和 iOS 的实时预览需运行 Appium，鸿蒙需开启 -streamOutput。")
+            Text("选中已关机的 iOS 模拟器后，点「应用连接」即可开机。Android 和鸿蒙需先在本机启动，鸿蒙实时预览还需开启 -streamOutput。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(Platform.allCases) { platform in
                 VStack(alignment: .leading, spacing: 6) {
@@ -256,7 +273,12 @@ private struct DevicePicker: View {
                         ) {
                             Text("不连接").tag("")
                             ForEach(hub.available[platform] ?? []) { device in
-                                Text("\(device.name)  ·  \(device.id)").tag(device.id)
+                                if platform == .ios {
+                                    Text("\(device.name) · \(device.needsBoot ? "已关机" : "运行中") · \(device.id.prefix(8))")
+                                        .tag(device.id)
+                                } else {
+                                    Text("\(device.name)  ·  \(device.id)").tag(device.id)
+                                }
                             }
                         }.labelsHidden().frame(maxWidth: .infinity)
                     }
@@ -291,7 +313,7 @@ private struct DevicePicker: View {
         for slot in hub.slots {
             let choices = hub.available[slot.id] ?? []
             let previous = selected[slot.id] ?? slot.device?.id
-            selected[slot.id] = choices.first { $0.id == previous }?.id ?? (choices.count == 1 ? choices.first?.id : nil)
+            selected[slot.id] = choices.first { $0.id == previous }?.id ?? Device.onlyRunning(in: choices)?.id
         }
     }
 }

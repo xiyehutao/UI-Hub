@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// 桌面端和未来的 Agent 都通过这一组可序列化的动作访问已选设备。
+/// 桌面端和 MCP 都通过这一组可序列化的动作访问已选设备。
 /// 手势和文字要求明确指定平台，只有查询、打开页面和截图可以广播。
 struct HubCommand: Codable {
-    enum Action: String, Codable { case devices, openPage, tap, swipe, inputText, screenshot }
+    enum Action: String, Codable { case devices, openPage, tap, swipe, longPress, drag, inputText, screenshot }
     let action: Action
     var target: Platform?
     var value: String?
@@ -27,10 +27,12 @@ struct HubCommand: Codable {
     func validInput() throws -> Input {
         guard target != nil else { throw HubError("输入操作必须指定一个平台") }
         switch action {
-        case .tap:
-            if let from, from.valid { return .tap(from) }
-        case .swipe:
-            if let from, let to, from.valid, to.valid { return .swipe(from, to) }
+        case .tap, .longPress:
+            if let from, from.valid { return action == .tap ? .tap(from) : .longPress(from) }
+        case .swipe, .drag:
+            if let from, let to, from.valid, to.valid, from != to {
+                return action == .swipe ? .swipe(from, to) : .drag(from, to)
+            }
         case .inputText:
             guard let value, !value.isEmpty, !value.contains("\0") else { throw HubError("请输入文字") }
             return .text(value)
@@ -50,10 +52,6 @@ struct HubReply: Codable {
     var error: String?
 }
 
-@MainActor protocol AgentGateway {
-    func execute(_ command: HubCommand) async -> [HubReply]
-}
-
 struct Snapshot: Identifiable {
     let device: Device
     let data: Data
@@ -63,9 +61,12 @@ struct Snapshot: Identifiable {
 
 /// 同一轮对比共用时间戳。失败的栏位不复用上次的截图。
 @MainActor @Observable
-final class Hub: AgentGateway {
+final class Hub {
     let slots: [DeviceSlot]
+    let mcp = MCPBridge()
+    let memory = MemoryMonitor()
     let tools: DeviceTools
+    private let appium: Appium
     var available: [Platform: [Device]] = [:]
     var issues: [Platform: String] = [:]
     var scanning = false
@@ -82,6 +83,7 @@ final class Hub: AgentGateway {
 
     init(tools: DeviceTools = DeviceTools(), appium: Appium = Appium()) {
         self.tools = tools
+        self.appium = appium
         slots = Platform.allCases.map { DeviceSlot($0, tools: tools, appium: appium) }
     }
 
@@ -90,7 +92,7 @@ final class Hub: AgentGateway {
         started = true
         await scan()
         let empty = available.values.allSatisfy(\.isEmpty)
-        configure(samples: empty, selection: available.compactMapValues { $0.count == 1 ? $0.first : nil })
+        configure(samples: empty, selection: available.compactMapValues(Device.onlyRunning))
     }
 
     /// 每个 SDK 独立探测。多实例时不猜测要操作哪台，留给用户选择。
@@ -98,18 +100,23 @@ final class Hub: AgentGateway {
         guard !scanning else { return }
         scanning = true
         defer { scanning = false }
-        await withTaskGroup(of: (Platform, [Device], String?).self) { group in
+        await withTaskGroup(of: Void.self) { group in
             for platform in Platform.allCases {
-                group.addTask { [tools] in
-                    do { return (platform, try await tools.discover(platform), nil) } catch {
-                        return (platform, [], error.localizedDescription)
-                    }
-                }
+                group.addTask { await self.refreshDevices(for: platform) }
             }
-            for await (platform, devices, error) in group {
-                available[platform] = devices
-                issues[platform] = error
-            }
+        }
+    }
+
+    /// 每项查询始终写入发起查询的平台。SDK 在主线程外运行，列表和错误在主线程更新。
+    private func refreshDevices(for platform: Platform) async {
+        do {
+            let devices = try await tools.discover(platform)
+            available[platform] = devices
+            issues[platform] = platform == .ios && devices.isEmpty
+                ? "未找到可用的 iPhone 或 iPad。请在 Xcode 安装 iOS 运行时并创建设备。" : nil
+        } catch {
+            available[platform] = []
+            issues[platform] = error.localizedDescription
         }
     }
 
@@ -131,9 +138,11 @@ final class Hub: AgentGateway {
     }
 
     func shutdown() async {
+        mcp.stop()
         await withTaskGroup(of: Void.self) { group in
             for slot in slots { group.addTask { await slot.shutdown() } }
         }
+        await appium.service.stop()
     }
 
     func execute(_ command: HubCommand) async -> [HubReply] {

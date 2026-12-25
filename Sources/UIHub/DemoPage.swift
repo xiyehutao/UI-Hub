@@ -39,9 +39,9 @@ struct DemoPage {
     mutating func apply(_ input: Input) {
         switch input {
         case .text(let text): note = text
-        case .swipe(let a, let b):
+        case .swipe(let a, let b), .drag(let a, let b):
             page = (page + (a.y - b.y + a.x - b.x > 0 ? 1 : 2)) % 3
-        case .tap(let p):
+        case .tap(let p), .longPress(let p):
             if p.y < 0.16 && p.x < 0.25 {
                 open(Self.routes[(index + 2) % 3])
             } else if (p.y < 0.16 && p.x > 0.75) || (p.y > 0.88 && p.x < 0.25) {

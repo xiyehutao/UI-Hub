@@ -24,7 +24,7 @@
 
 ## 方案一 · 设备画面加自动化驱动
 
-在 macOS 进程里管理三个设备会话。Appium 只监听本机回环地址，负责 Android 和 iOS。鸿蒙适配器调用官方工具。SwiftUI 和 Agent 共用会话，预览数据直接交给桌面视图，Agent 只在需要时拿截图和控件树。
+在 macOS 进程里管理三个设备会话。Appium 只监听本机回环地址，负责 Android 和 iOS。鸿蒙适配器调用官方工具。SwiftUI 和 Agent 共用会话，预览数据直接交给桌面视图，Agent 只在验证时读取所选设备的截图。
 
 | 平台 | 安装与页面入口 | 输入与控件 | 连续预览与取证 |
 | --- | --- | --- | --- |
@@ -36,7 +36,7 @@
 
 **预览受限时**　如果鸿蒙实例需要登录才能在 IDE 里启动，或用户不想重启现有实例，先尝试方案二的单窗口采集。若采集也不可用，操作后刷新原图，明确标注“仅截图”和采集时间。任何一端掉线都停止转发该端输入，其他两端继续运行。三屏实时预览的验收不能用截图模式代替。
 
-**帧率如何取舍。** 先试每路 10 帧/秒，控制预览尺寸，来不及绘制时只保留最新帧。以 1080 × 2400 的 RGBA 图为例，单帧约 10.4 MB，处理 15 帧/秒意味着每秒约 156 MB 的原始数据。鸿蒙画面留在本地渲染，避免经 Agent 逐帧传输。所有差异分析重新截原图，以免把 JPEG 压缩和窗口缩放误判成页面问题。
+**帧率如何取舍。** Android 请求每秒 6 帧，iOS 请求每秒 10 帧，控制预览尺寸，来不及绘制时只保留最新帧。以 1080 × 2400 的 RGBA 图为例，单帧约 10.4 MB，处理 15 帧/秒意味着每秒约 156 MB 的原始数据。鸿蒙画面留在本地渲染，避免经 Agent 逐帧传输。所有差异分析重新截原图，以免把 JPEG 压缩和窗口缩放误判成页面问题。
 
 **为什么鸿蒙直连 HDC。** [知乎的鸿蒙 Appium 驱动](https://github.com/zhihu/appium-harmonyos-driver)已经覆盖查找控件、手势和截图，依赖 Hypium，文档采用本地源码安装。首版需要的操作可直接由 UITest 完成。后续若需要复杂选择器或 WebView 上下文，再拿实际 HAP 比较两条路径。[Mobile MCP](https://github.com/mobile-next/mobile-mcp) 的设备工具可以参考，其公开支持范围主要是 Android 和 iOS。
 
@@ -51,22 +51,25 @@
 
 **按瓶颈优化。** 如果只有 Android 的预览或拖动延迟过高，可以单独试 [Android Emulator 的 gRPC 协议](https://android.googlesource.com/platform/external/qemu/+/refs/heads/emu-35-4-release/android/android-grpc/services/emulator-controller/proto/emulator_controller.proto)。该版本提供 `streamScreenshot` 和 `sendTouch`，源码标明接口处于实验阶段。按本机模拟器版本核对协议和[认证配置](https://android.googlesource.com/platform/external/qemu/+/0ad64c577d2304561b8dab72ab38d535a4c061a9/android/android-grpc/docs/)，只替换 Android 的传输部分。若以后扩展到真机，再评估 [scrcpy](https://github.com/Genymobile/scrcpy/blob/master/doc/develop.md) 的视频和控制通道，客户端和服务端必须匹配版本。
 
-## Agent 如何操作三端
+## 外部 Agent 如何操作三端
 
-用 [MCP 工具](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) 接收结构化请求。建议提供一个随桌面应用分发的本地 stdio 入口，通过当前用户的本地套接字连接已运行的 UI-Hub。每台设备只维护一条操作队列。人接管某一栏时，暂停这台设备的自动操作，防止 Agent 同时点击。
+客户端以 `UIHub --mcp` 启动 [MCP stdio 服务](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)。进程负责握手、列出[工具](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)和转发单次请求。用户在窗口中允许连接后，服务通过当前用户私有目录下的 Unix 套接字访问桌面端，复用已选设备和现有会话。关闭开关会停止接收请求。配置和参数见 [README](../README.md#用-mcp-连接外部-agent)。
 
-| 拟提供的工具 | 关键约束 |
+客户端先调用 `list_devices`，再用返回的 `deviceID` 发出单设备请求。Hub 按设备 ID 找到对应栏位，执行前再次核对绑定，拒绝已切换的目标和同一设备上的并发操作。截图返回 PNG，手势返回设备状态。任务拆解、页面识别、跨端差异判断和报告都由外部客户端完成。
+
+| 设备动作 | Hub 如何处理 |
 | --- | --- |
-| `list_devices`、`get_capabilities` | 返回设备 ID、系统版本、预览来源、输入能力、可用代理范围和扫码模式。 |
-| `install_app`、`open_page` | 选择项目登记的安装包和页面。分别校验平台、应用标识和页面标志，报告落到浏览器、登录页或弹窗的情况。 |
-| `inspect_ui`、`tap`、`swipe`、`input_text` | 优先按控件标识操作。只能用坐标时绑定设备、方向和当前截图，避免把旧坐标发给另一端。 |
-| `set_proxy`、`restore_proxy` | 明确代理作用范围，保存旧值，验证测试请求，退出时恢复。无法隔离或读取旧值时先报告限制。 |
-| `scan_qr` | 指定图片和验证模式，返回实际覆盖的环节。不会把码值当命令执行。 |
-| `compare_page` | 并发执行同一场景，逐端返回状态、截图、控件树和差异位置。一端失败时保留另外两端证据。 |
+| 点击、长按、滑动、拖拽 | 各端使用同一套相对坐标。W3C 指针动作把长按和移动放在同一次触摸中。ADB 使用毫秒，鸿蒙 UITest 根据移动距离换算速度，长按沿用系统手势。 |
+| 输入文字、打开链接 | 输入到当前焦点，链接交给目标设备的系统分派。驱动成功返回后，客户端可以截取新图确认页面状态。 |
+| 截图 | 单独请求原图，避免设备窗口大小、预览压缩和桌面遮挡影响结果。 |
 
-MCP 负责传递意图，真正的操作交给具体驱动。只暴露约定动作，不提供通用 shell。截图和日志默认留在本地，测试口令和带令牌的路由不写进对比报告。
+桌面窗口和 MCP 使用同一个 `Hub.execute`。Android 连接 UiAutomator2 时暂停 ADB 原图轮询。取 PNG 原图时保留预览的最后一帧，等传输完成再恢复 MJPEG。预览或触控会话中断后，Hub 先关闭旧会话再尝试重连。查询窗口尺寸失败时，设备还没收到手势，可以按原图尺寸改用 ADB。已经提交的动作不会自动重放。
 
-### 代理能自动到哪一步
+### 各模拟器的内存统计
+
+Android 用 ADB 序列号里的控制台端口定位 QEMU，鸿蒙按 HDC 端口找到 Emulator，iOS 按 UDID 找到对应的 `launchd_sim`。采样线程遍历各自的子进程，汇总 macOS 报告的物理内存占用。每两秒更新一次，无法确认进程归属时显示横线。共享页可能重复计入，模拟器进程还包含图形渲染等开销，因此这些数值与虚拟机配置的 RAM 不同。
+
+## 代理能自动到哪一步
 
 | 平台 | 建议的默认做法 | 必须验证的边界 |
 | --- | --- | --- |
@@ -102,11 +105,13 @@ MCP 负责传递意图，真正的操作交给具体驱动。只暴露约定动�
 
 | 检查 | 调研结果 |
 | --- | --- |
-| 本机环境 | M4 Pro，24 GB 内存，macOS 26.6.1。初次调研时仅有 Command Line Tools。后续已安装 Xcode 27.1 并验证 `simctl` 可执行，尚未完成真实模拟器联调。 |
-| Appium | 临时目录内使用 Node.js 26.13.1 和 npm 11.20.0，Appium 3.9.0 加载 UiAutomator2 8.7.3、XCUITest 12.22.8，回环地址的 `GET /status` 返回 HTTP 200 和 `ready=true`。两端 `doctor` 因缺少完整 Xcode、Android SDK 和 JDK 等前置条件未通过。独立安装的 WDA 16.17.7 包含测试工程和 `WebDriverAgentRunner`，尚未构建。 |
-| README 命令 | 12 组 zsh 示例通过语法检查。用本机模拟响应验证了 Appium 会话请求、控件树读取和释放顺序，尚未创建真实设备会话。 |
+| 本机环境 | M4 Pro，24 GB 内存，macOS 26.6.1。已安装 Xcode 27.1、DevEco Studio、Android Studio 和 Android SDK 36。 |
+| Appium | 使用 Appium 3.9.0 和 XCUITest 12.22.8 创建了真实的 iOS 模拟器会话。WebDriverAgent 已完成构建，能接收 MJPEG 画面、点击控件和输入中文。UiAutomator2 8.7.3 已连接 Android 16 的 Pixel 9，验证了实时预览、点击、滑动和 1080 × 2424 原图。 |
+| 安装与截图 | Android 已安装 ARM64 APK 并核对设备端的版本。鸿蒙已通过下载链接安装单个 HAP，并核对设备端的版本号。iPhone 18 Pro Max（iOS 27.0）已验证模拟器 ZIP 安装、点击、文字输入、滑动、深链和截图。主屏原图为 1320 × 2868。 |
+| MCP 接入 | 本机 stdio 客户端已完成握手，列出 8 个工具，读取三台设备状态并分别收到 PNG 原图。无效设备 ID 会被拒绝。演示模式覆盖全部动作。 |
 | 原生接口 | Swift 对 ScreenCaptureKit 单窗口采集代码的类型检查通过，未实际录屏。Vision 从合成二维码读回完整的测试 URI，未调用三端 App。 |
-| 鸿蒙帧格式 | 按华为示例构造 1080 × 2400 的合成帧，两个本机进程成功传递并核验像素。示例的紧凑帧头为 44 字节，相同字段按本机 C 默认对齐占 48 字节。读取时检查帧号、就绪状态及像素长度。映射区可能按页取整，不能把末尾填充当成像素。实际模拟器仍需核对偏移和连续更新。 |
+| 鸿蒙模拟器 | DevEco Studio 26.0.1、Emulator 26.0.1.200、HDC 3.2.0f，使用 HarmonyOS 7.0.0.130 手机镜像。Mate 80 配置为 3 GB 内存。通过 UI-Hub 验证了实时画面、滑动、点击、中文输入、打开网页和 PNG 截图。 |
+| 鸿蒙帧格式 | 实测共享内存头为 44 字节，读取前后核对帧号和就绪状态。模拟器窗口提供的预览为 572 × 1266，HDC 截图和 UITest 触控区域为 1280 × 2832。首次取帧和转屏时用原图尺寸校准坐标，窗口缩放不改变触控区域。 |
 
 ### 建议按这个顺序验收
 

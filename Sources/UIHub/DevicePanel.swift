@@ -54,8 +54,11 @@ struct DevicePanel: View {
     let slot: DeviceSlot
     let choose: () -> Void
     @State private var editing = false
+    @State private var installing: Device?
     @State private var text = ""
     @State private var contact: CGPoint?
+    @State private var pressedAt: Date?
+    @State private var movedAt: Date?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -63,6 +66,11 @@ struct DevicePanel: View {
                 DeviceHeading(platform: slot.id, name: slot.device?.name ?? "选择模拟器")
                     .help(slot.device?.id ?? "")
                 Spacer()
+                if let device = slot.device, slot.demo == nil {
+                    Label(hub.memory.label(for: device), systemImage: "memorychip")
+                        .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
+                        .help("模拟器进程树在 Mac 上的物理内存占用估算")
+                }
                 if slot.busy { ProgressView().controlSize(.small) }
                 if slot.detail != nil {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help(slot.detail ?? "")
@@ -83,6 +91,8 @@ struct DevicePanel: View {
                 ZStack {
                     if let frame = slot.frame {
                         screen(frame, in: geometry.size)
+                    } else if slot.source == .booting {
+                        ProgressView("正在启动 iOS 模拟器…")
                     } else if slot.source == .connecting || hub.scanning {
                         ProgressView("连接中…")
                     } else {
@@ -109,9 +119,27 @@ struct DevicePanel: View {
             HStack(spacing: 8) {
                 Circle().fill(slot.frame == nil ? Color.secondary : slot.demo != nil ? Color.orange : Color.green)
                     .frame(width: 6, height: 6)
-                Text(slot.source.rawValue).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(
+                    slot.source == .still && slot.id == .ios && slot.session == nil && slot.detail == nil
+                        ? "正在连接触控…" : slot.source.rawValue
+                ).font(.system(size: 11)).foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.85)
                     .help(slot.frame.map { "\(Int($0.size.width)) × \(Int($0.size.height))" } ?? "")
                 Spacer()
+                Button {
+                    if slot.demo == nil, let target = slot.device { installing = target } else { choose() }
+                } label: {
+                    // 窗口较窄时，保留安装图标，优先显示设备状态和其余操作。
+                    ViewThatFits(in: .horizontal) {
+                        Label("安装 App", systemImage: "square.and.arrow.down").font(.system(size: 12, weight: .medium)).fixedSize()
+                        Image(systemName: "square.and.arrow.down").font(.system(size: 15)).frame(width: 29, height: 27)
+                            .accessibilityLabel("安装 App")
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(slot.busy || slot.source == .booting || slot.source == .lost || hub.capturing)
+                .help(slot.demo == nil && slot.device != nil ? "安装到当前 \(slot.id.name) 模拟器" : "先连接 \(slot.id.name) 模拟器")
+                .sheet(item: $installing) { InstallPanel(slot: slot, target: $0) }
                 tool("link", "仅在 \(slot.id.name) 打开地址栏链接", disabled: slot.device == nil || hub.route.isEmpty) {
                     hub.send(HubCommand(action: .openPage, target: slot.id, value: hub.route))
                 }
@@ -173,16 +201,30 @@ struct DevicePanel: View {
             )
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 0).onChanged { contact = $0.location }.onEnded { drag in
-                    contact = nil
+                DragGesture(minimumDistance: 0).onChanged { drag in
+                    if contact == nil { pressedAt = drag.time }
+                    contact = drag.location
+                    // 只计入移动前的停留时间，避免把慢速滑动识别成长按拖拽。
+                    if movedAt == nil, hypot(drag.translation.width, drag.translation.height) > 5 {
+                        movedAt = drag.time
+                    }
+                }.onEnded { drag in
+                    defer {
+                        contact = nil
+                        pressedAt = nil
+                        movedAt = nil
+                    }
                     guard slot.allowsInput else {
                         slot.report(slot.detail ?? "设备暂时不能接受输入", error: true)
                         return
                     }
-                    let swipe = hypot(drag.translation.width, drag.translation.height) > 5
+                    let delay = (movedAt ?? drag.time).timeIntervalSince(pressedAt ?? drag.time)
+                    let held = delay * 1000 >= Double(Input.holdMS)
+                    let moved = hypot(drag.translation.width, drag.translation.height) > 5
+                    let action: HubCommand.Action = moved ? (held ? .drag : .swipe) : (held ? .longPress : .tap)
                     hub.send(
                         HubCommand(
-                            action: swipe ? .swipe : .tap, target: slot.id,
+                            action: action, target: slot.id,
                             from: position(drag.startLocation), to: position(drag.location), deviceID: slot.device?.id))
                 }
             )

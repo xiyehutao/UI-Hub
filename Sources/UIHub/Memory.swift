@@ -16,15 +16,7 @@ struct MemorySample {
         if sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &lengthInBytes, nil, 0) == 0 {
             result.pressure = DispatchSource.MemoryPressureEvent(rawValue: UInt(level))
         }
-        var task = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: task) / MemoryLayout<integer_t>.stride)
-        let limit = Int(count)
-        let code = withUnsafeMutablePointer(to: &task) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: limit) {
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-            }
-        }
-        if code == KERN_SUCCESS { result.footprint = task.phys_footprint }
+        result.footprint = ProcessMemory.footprint(getpid()) ?? 0
         var vm = vm_statistics64_data_t()
         var words = mach_msg_type_number_t(MemoryLayout.size(ofValue: vm) / MemoryLayout<integer_t>.stride)
         let length = Int(words)
@@ -48,15 +40,87 @@ struct MemorySample {
     var system: String { String(format: "%.1f / %.0f GB", Double(active) / 1_073_741_824, Double(total) / 1_073_741_824) }
 }
 
+/// 按当前设备的端口或 UDID 识别根进程。即使同时开着多台同型号手机，也只统计选中的那一台。
+enum ProcessMemory {
+    static func root(_ device: Device) -> pid_t? {
+        let process = Process()
+        if device.platform == .ios {
+            guard UUID(uuidString: device.id) != nil else { return nil }
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+            process.arguments = ["-f", "^launchd_sim .*/\(device.id)/data/"]
+        } else {
+            let android = device.platform == .android
+            guard let port = UInt16(device.id.split(separator: android ? "-" : ":").last ?? "") else { return nil }
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+            process.arguments = ["-nP", "-a", "-c", android ? "qemu-system" : "Emulator", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]
+        }
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let ids = Set(String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).compactMap { pid_t($0) })
+        return ids.count == 1 ? ids.first : nil
+    }
+
+    /// macOS 会压缩内存。用与 UI-Hub 相同的 physical footprint 口径，避免把虚拟机配置的 RAM 当成占用。
+    static func footprint(_ pid: pid_t) -> UInt64? {
+        var usage = rusage_info_v4()
+        let status = withUnsafeMutablePointer(to: &usage) { pointer in
+            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
+            }
+        }
+        return status == 0 ? usage.ri_phys_footprint : nil
+    }
+
+    /// iOS 的应用和系统服务由 launchd_sim 管理。一并统计子进程，跳过采样期间已经退出的进程。
+    static func read(_ devices: [Device]) async -> [String: UInt64] {
+        guard !devices.isEmpty else { return [:] }
+        return await Task.detached(priority: .utility) {
+            var samples = [String: UInt64]()
+            for device in devices {
+                guard let pid = root(device), var bytes = footprint(pid) else { continue }
+                var pending = [pid]
+                var children = [pid_t](repeating: 0, count: Int(proc_listchildpids(pid, nil, 0)) + 16)
+                while let parent = pending.popLast() {
+                    let length = Int32(children.count * MemoryLayout<pid_t>.stride)
+                    let count = proc_listchildpids(parent, &children, length)
+                    for child in children.prefix(max(0, Int(count))) {
+                        if let size = footprint(child) {
+                            bytes += size
+                            pending.append(child)
+                        }
+                    }
+                }
+                samples[device.id] = bytes
+            }
+            return samples
+        }.value
+    }
+}
+
 /// 状态条只读最新样本，弹层保留最近一分钟的趋势。
 @MainActor @Observable
 final class MemoryMonitor {
     var sample = MemorySample.read()
     var history: [Double] = []
+    private var simulators = [String: UInt64]()
+
+    /// 暂时无法归属到本机进程时留空，避免把未采集到的样本显示成零。
+    func label(for device: Device) -> String {
+        guard let bytes = simulators[device.id] else { return "—" }
+        return bytes < 1_073_741_824 ? MemorySample.mb(bytes) : String(format: "%.2f GB", Double(bytes) / 1_073_741_824)
+    }
+
     var pressure: DispatchSource.MemoryPressureEvent { sample.pressure }
 
-    func sampleWhileVisible() async {
+    func sampleWhileVisible(_ devices: [Device]) async {
         while !Task.isCancelled {
+            let values = await ProcessMemory.read(devices)
+            guard !Task.isCancelled else { return }
+            simulators = values
             sample = .read()
             history.append(Double(sample.footprint))
             if history.count > 30 { history.removeFirst() }
@@ -71,9 +135,10 @@ final class MemoryMonitor {
 }
 
 struct MemoryPanel: View {
-    @State private var monitor = MemoryMonitor()
+    let hub: Hub
+    private var monitor: MemoryMonitor { hub.memory }
+    private var devices: [Device] { hub.demo ? [] : hub.slots.compactMap(\.device) }
     @State private var expanded = false
-    let bufferBytes: () -> UInt64
 
     var body: some View {
         Button {
@@ -89,7 +154,7 @@ struct MemoryPanel: View {
         }
         .buttonStyle(.plain)
         .help("查看内存压力与预览缓存")
-        .task { await monitor.sampleWhileVisible() }
+        .task(id: devices) { await monitor.sampleWhileVisible(devices) }
         .popover(isPresented: $expanded, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
@@ -110,9 +175,13 @@ struct MemoryPanel: View {
                     }
                     context.stroke(path, with: .color(.blue), lineWidth: 2)
                 }.frame(height: 54).background(.blue.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-                LabeledContent("画面与截图缓存（估算）", value: MemorySample.mb(bufferBytes()))
+                ForEach(devices) { device in
+                    LabeledContent(device.platform.name + " · " + device.name, value: monitor.label(for: device))
+                        .lineLimit(1)
+                }
+                LabeledContent("画面与截图缓存（估算）", value: MemorySample.mb(hub.bufferBytes))
                 LabeledContent("整机活跃内存（估算）", value: monitor.sample.system)
-                Text("每 2 秒采样，趋势最多显示 1 分钟。UI-Hub 不含模拟器和 Appium。整机统计为活跃页、不可换出页与压缩器占用之和，和活动监视器口径有差异。")
+                Text("每 2 秒采样，曲线显示 UI-Hub 最近一分钟的占用。每台模拟器按 Mac 上的进程树估算，包含其中的应用。共享内存可能重复计入，无法读取时显示横线。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(20).frame(width: 330)
         }
