@@ -1,0 +1,28 @@
+Sources/UIHub/DeviceSlot.swift
+  s_6c9308c7998816::t_b4eeb5797b96b6 99
+docs/architecture.md
+  s_6c9308c7998816::t_4aea6c9a07eac6 31
+  s_6c9308c7998816::t_b4eeb5797b96b6 66-68
+README.md
+  s_6c9308c7998816::t_779b75c56bff32 290,299
+Sources/UIHub/Devices.swift
+  s_6c9308c7998816::t_c7d0690cdab702 249-253,256-266
+Tests/UIHubTests/AdapterTests.swift
+  s_6c9308c7998816::t_88a222aabd290f 235-241,317-318,347-350,352-354
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "987717cb4ec08d0400603afd5281c9f8ed4be67e",
+  "prompts": {},
+  "sessions": {
+    "s_6c9308c7998816": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2abd3-65c8-7360-b04c-bf4cf13d8707",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "xiyehutao <113820392+xiyehutao@users.noreply.github.com>"
+    }
+  }
+}
